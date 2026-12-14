@@ -978,6 +978,14 @@ export default function TourismHome() {
     const persistentCacheKey = `vistabalayan_public_ai_explanation_v12:${establishmentId}:${distanceKey}`
     const cached = getPublicCache<string>(cacheKey)
     if (cached) return cached
+    if (!hasPreferencesConsent()) {
+      try {
+        window.localStorage.removeItem(persistentCacheKey)
+      } catch {
+        // Ignore storage access failures; the in-memory cache remains available.
+      }
+      return null
+    }
     try {
       const saved = window.localStorage.getItem(persistentCacheKey)
       if (saved) setPublicCache(cacheKey, saved, 30 * 24 * 60 * 60_000)
@@ -1030,10 +1038,12 @@ export default function TourismHome() {
       setRecommendationExplanations((current) => ({ ...current, [establishment.id]: result.explanation }))
       if (!result.fallback) {
         setPublicCache(cacheKey, result.explanation, 30 * 24 * 60 * 60_000)
-        try {
-          window.localStorage.setItem(persistentCacheKey, result.explanation)
-        } catch {
-          // The in-memory cache still prevents duplicate requests during this visit.
+        if (hasPreferencesConsent()) {
+          try {
+            window.localStorage.setItem(persistentCacheKey, result.explanation)
+          } catch {
+            // The in-memory cache still prevents duplicate requests during this visit.
+          }
         }
       }
       return saveRecommendationExplanation(establishment.id, result.explanation as string)
@@ -1116,7 +1126,12 @@ export default function TourismHome() {
     }
 
     const handleSuccess = (position: GeolocationPosition) => {
-      onSuccess({ latitude: position.coords.latitude, longitude: position.coords.longitude })
+      const { latitude, longitude } = position.coords
+      if (!isValidCoordinates(latitude, longitude)) {
+        onError()
+        return
+      }
+      onSuccess({ latitude, longitude })
     }
 
     navigator.geolocation.getCurrentPosition(
