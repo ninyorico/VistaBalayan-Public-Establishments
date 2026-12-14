@@ -33,6 +33,7 @@ import { supabase } from '../../../lib/supabase'
 import { hasPreferencesConsent } from '../../../lib/consent'
 import { getPublicCache, invalidatePublicCache, setPublicCache } from '../../../lib/publicCache'
 import { sortPublicEstablishments } from '../../../lib/directorySort'
+import { matchesRecommendationConstraints } from '../../../lib/recommendationPolicy'
 import PublicAccount from './PublicAccount'
 import GoogleSignInButton from '../../components/GoogleSignInButton'
 
@@ -51,6 +52,7 @@ interface Establishment {
   amenities?: string
   featured?: boolean
   total_rooms?: number
+  reporting_mode?: 'visitor' | 'accommodation' | 'both' | null
   latitude?: number
   longitude?: number
   entrance_fee?: number | string | null
@@ -109,6 +111,7 @@ type RecommendationContext = {
   distance: number | null
   score: number
   signals: string[]
+  reasonCode: 'distance' | 'search_match' | 'category_preference' | 'viewed_category' | 'featured' | 'public_fallback'
 }
 
 type RecommendationEntry = Establishment & RecommendationContext & {
@@ -157,6 +160,12 @@ const categories = [
   { id: 'Hotel', name: 'Hotels', icon: Building2 },
 ]
 
+const serviceFilters = [
+  { id: 'all', name: 'All services' },
+  { id: 'visitor', name: 'Day-tour' },
+  { id: 'accommodation', name: 'Accommodation' },
+] as const
+
 const emptyBehavior: BehaviorProfile = {
   viewedIds: [],
   categoryClicks: {},
@@ -175,6 +184,8 @@ const getPublicCategory = (type = '', dotClassification: string | null = '') => 
   if (normalizedType.includes('hotel') || normalizedType.includes('inn') || normalizedType.includes('lodge')) return 'Hotel'
   return null
 }
+
+const supportsService = (establishment: Establishment, service: string) => matchesRecommendationConstraints(establishment, 'all', service)
 
 const getSafeRecommendationReason = (reason: string) => {
   if (/places you viewed|similar to .*viewed/i.test(reason)) return 'AI explanation is temporarily unavailable for this recommendation.'
@@ -461,6 +472,7 @@ export default function TourismHome() {
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedType, setSelectedType] = useState('all')
+  const [selectedService, setSelectedService] = useState<(typeof serviceFilters)[number]['id']>('all')
   const [directorySort, setDirectorySort] = useState<'recommended' | 'rating' | 'reviews' | 'name'>('recommended')
   const [selectedEstablishment, setSelectedEstablishment] = useState<Establishment | null>(null)
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0)
@@ -720,7 +732,7 @@ export default function TourismHome() {
       ? { data: cached, error: null }
       : await supabase
         .from('establishments')
-        .select('id, name, type, dot_classification, address, contact_number, description, images, opening_hours, website_url, email, amenities, featured, total_rooms')
+        .select('id, name, type, dot_classification, reporting_mode, address, contact_number, description, images, opening_hours, website_url, email, amenities, featured, total_rooms')
                 .eq('status', 'active')
         .order('name')
 
@@ -932,9 +944,10 @@ export default function TourismHome() {
     if (selectedType !== 'all') {
       results = results.filter((e) => getPublicCategory(e.type) === selectedType)
     }
+    results = results.filter((e) => supportsService(e, selectedService))
     results = sortPublicEstablishments(results, ratingSummaries, directorySort)
     setFiltered(results)
-  }, [searchTerm, selectedType, establishments, directorySort, ratingSummaries])
+  }, [searchTerm, selectedType, selectedService, establishments, directorySort, ratingSummaries])
 
 
   useEffect(() => {
@@ -974,8 +987,8 @@ export default function TourismHome() {
 
   const getSavedRecommendationExplanation = (establishmentId: string, distance: number | null) => {
     const distanceKey = getDistanceCacheKey(distance)
-    const cacheKey = `public:recommendation-explanation-v12:${establishmentId}:${distanceKey}`
-    const persistentCacheKey = `vistabalayan_public_ai_explanation_v12:${establishmentId}:${distanceKey}`
+    const cacheKey = `public:recommendation-explanation-v13:${establishmentId}:${distanceKey}`
+    const persistentCacheKey = `vistabalayan_public_ai_explanation_v13:${establishmentId}:${distanceKey}`
     const cached = getPublicCache<string>(cacheKey)
     if (cached) return cached
     if (!hasPreferencesConsent()) {
@@ -1025,16 +1038,14 @@ export default function TourismHome() {
             reviewCount: ratingSummaries[establishment.id]?.count,
           },
           recommendation: {
-            reason: context.reason,
-            signals: context.signals || [],
-            distanceKm: safeDistance,
+            reasonCode: context.reasonCode,
           },
         }),
       })
       const result = await response.json().catch(() => ({}))
       if (!response.ok || typeof result.explanation !== 'string') throw new Error(result.error || 'Unable to explain this recommendation')
-      const cacheKey = `public:recommendation-explanation-v12:${establishment.id}:${distanceKey}`
-      const persistentCacheKey = `vistabalayan_public_ai_explanation_v12:${establishment.id}:${distanceKey}`
+      const cacheKey = `public:recommendation-explanation-v13:${establishment.id}:${distanceKey}`
+      const persistentCacheKey = `vistabalayan_public_ai_explanation_v13:${establishment.id}:${distanceKey}`
       setRecommendationExplanations((current) => ({ ...current, [establishment.id]: result.explanation }))
       if (!result.fallback) {
         setPublicCache(cacheKey, result.explanation, 30 * 24 * 60 * 60_000)
@@ -1069,6 +1080,7 @@ export default function TourismHome() {
           distance: typeof establishment.distance === 'number' ? establishment.distance : null,
           score: typeof establishment.score === 'number' ? establishment.score : 0,
           signals: establishment.signals || [],
+          reasonCode: establishment.reasonCode,
         })
       }
     })()
@@ -1081,6 +1093,7 @@ export default function TourismHome() {
           distance: typeof establishment.distance === 'number' ? establishment.distance : null,
           score: typeof establishment.score === 'number' ? establishment.score : 0,
           signals: Array.isArray(establishment.signals) ? establishment.signals : [],
+          reasonCode: establishment.reasonCode || 'public_fallback',
         }
       : null
     setSelectedRecommendationContext(recommendationContext)
@@ -1183,6 +1196,8 @@ export default function TourismHome() {
 
     const scored = (establishments
       .filter((est) => !viewedIds.has(est.id))
+      .filter((est) => selectedType === 'all' || getPublicCategory(est.type, est.dot_classification) === selectedType)
+      .filter((est) => supportsService(est, selectedService))
       .map((est) => {
         const publicCategory = getPublicCategory(est.type, est.dot_classification) || 'Resort'
         const rawDistance = userLocation ? routeDistances[est.id] ?? null : null
@@ -1212,6 +1227,7 @@ export default function TourismHome() {
           reason: primarySignal.text,
           signals: signals.slice(0, 3).map((signal) => signal.text),
           primarySignalKey: primarySignal.key,
+          reasonCode: primarySignal.key === 'search' ? 'search_match' : primarySignal.key === 'category' ? 'category_preference' : primarySignal.key === 'viewed-category' ? 'viewed_category' : primarySignal.key === 'distance' ? 'distance' : primarySignal.key === 'featured' ? 'featured' : 'public_fallback',
         }
       })
       .filter(Boolean)) as RecommendationEntry[]
@@ -1234,7 +1250,7 @@ export default function TourismHome() {
       }
     }
     return selected
-  }, [establishments, behavior, userLocation, routeDistances, ratingSummaries])
+  }, [establishments, behavior, userLocation, routeDistances, ratingSummaries, selectedType, selectedService])
 
   useEffect(() => {
     if (recommendations.length > 0 && (window.innerWidth >= 1024 || mobileDiscoveryPanel === 'recommendations')) {
@@ -1470,6 +1486,13 @@ export default function TourismHome() {
                 )
               })}
             </div>
+            <div className="flex flex-wrap gap-2" aria-label="Service availability filter">
+              {serviceFilters.map((service) => (
+                <Button key={service.id} type="button" onClick={() => setSelectedService(service.id)} variant={selectedService === service.id ? 'default' : 'secondary'} className={`rounded-2xl px-3 py-2 text-xs font-semibold shadow-none ${selectedService === service.id ? 'bg-[#0E5A72] text-white hover:bg-[#0E5A72]' : 'bg-[#E5E8E1] text-[#193364] hover:bg-[#AFB3B5]'}`}>
+                  {service.name}
+                </Button>
+              ))}
+            </div>
             <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
               <span className="sr-only">Sort establishments</span>
               <select value={directorySort} onChange={(event) => setDirectorySort(event.target.value as typeof directorySort)} className="rounded-xl border border-[#AFB3B5] bg-[#E5E8E1] px-3 py-2 text-sm font-semibold text-[#193364] outline-none focus:ring-2 focus:ring-[#193364]">
@@ -1482,7 +1505,7 @@ export default function TourismHome() {
             </div>
             <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
               <Filter className="h-4 w-4" strokeWidth={1.8} />
-              Showing {filtered.length} resorts and hotels
+              Showing {filtered.length} establishments
             </div>
           </CardContent>
         </Card>

@@ -6,7 +6,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test": "node --test src/lib/ratingMetrics.test.js src/lib/directorySort.test.js"
+    "test": "node --test src/lib/ratingMetrics.test.js src/lib/directorySort.test.js src/lib/recommendationPolicy.test.js"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",
