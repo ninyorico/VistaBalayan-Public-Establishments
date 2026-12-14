@@ -720,8 +720,8 @@ export default function TourismHome() {
       ? { data: cached, error: null }
       : await supabase
         .from('establishments')
-        .select('*')
-        .eq('status', 'active')
+        .select('id, name, type, dot_classification, address, contact_number, description, images, opening_hours, website_url, email, amenities, featured, total_rooms')
+                .eq('status', 'active')
         .order('name')
 
     if (!result.error && result.data) {
